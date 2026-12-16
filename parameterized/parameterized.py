@@ -156,6 +156,53 @@ def delete_patches_if_need(func):
             func.patchings[:] = []
 
 
+def _called_from_decorate_class(patch_obj):
+    frame = inspect.currentframe()
+    try:
+        if frame is not None:
+            frame = frame.f_back
+        for _ in range(6):
+            if frame is None:
+                return False
+            if (
+                frame.f_code.co_name == "decorate_class"
+                and type(frame.f_locals.get("self")) is type(patch_obj)
+            ):
+                return True
+            frame = frame.f_back
+        return False
+    finally:
+        del frame
+
+
+class _DisallowedPatchings(object):
+    """Reject @mock.patch decorators placed above @parameterized."""
+
+    def __init__(self, decorator_name, target_wrapper=None):
+        self.decorator_name = decorator_name
+        self.target_wrapper = target_wrapper
+
+    def append(self, patch_obj):
+        if _called_from_decorate_class(patch_obj):
+            if self.target_wrapper is not None:
+                self.target_wrapper.parameterized_func = patch_obj(
+                    self.target_wrapper.parameterized_func
+                )
+            return
+        raise TypeError(
+            "@mock.patch must be placed below @%s, not above it"
+            %(self.decorator_name, )
+        )
+
+
+class _ExpandedTest(object):
+    """Placeholder returned by parameterized.expand to reject outer @mock.patch."""
+    __test__ = False
+
+    def __init__(self):
+        self.patchings = _DisallowedPatchings("parameterized.expand")
+
+
 _param = namedtuple("param", "args kwargs")
 
 class param(_param):
@@ -430,7 +477,7 @@ class parameterized(object):
             original_doc = wrapper.__doc__
             for num, args in enumerate(wrapper.parameterized_input):
                 p = param.from_decorator(args)
-                unbound_func, nose_tuple = self.param_as_nose_tuple(test_self, test_func, num, p)
+                unbound_func, nose_tuple = self.param_as_nose_tuple(test_self, wrapper.parameterized_func, num, p)
                 try:
                     wrapper.__doc__ = nose_tuple[0].__doc__
                     # Nose uses `getattr(instance, test_func.__name__)` to get
@@ -458,6 +505,10 @@ class parameterized(object):
 
         wrapper.parameterized_input = input
         wrapper.parameterized_func = test_func
+        wrapper.patchings = _DisallowedPatchings(
+            "parameterized",
+            target_wrapper=wrapper if input else None,
+        )
         test_func.__name__ = "_parameterized_original_%s" %(test_func.__name__, )
 
         return wrapper
@@ -587,7 +638,9 @@ class parameterized(object):
                         "`parameterized.expand([], skip_on_empty=True)` to skip "
                         "this test when the input is empty)"
                     )
-                return wraps(f)(skip_on_empty_helper)
+                skip_func = wraps(f)(skip_on_empty_helper)
+                skip_func.patchings = _DisallowedPatchings("parameterized.expand")
+                return skip_func
 
             digits = len(str(len(parameters) - 1))
             for num, p in enumerate(parameters):
@@ -605,6 +658,7 @@ class parameterized(object):
             delete_patches_if_need(f)
 
             f.__test__ = False
+            return _ExpandedTest()
 
         return parameterized_expand_wrapper
 
