@@ -670,7 +670,7 @@ def parameterized_class(attrs, input_values=None, class_name_func=None, classnam
         attrs = [attrs]
 
     input_dicts = (
-        attrs if input_values is None else
+        list(attrs) if input_values is None else
         [dict(zip(attrs, vals)) for vals in input_values]
     )
 
@@ -687,23 +687,38 @@ def parameterized_class(attrs, input_values=None, class_name_func=None, classnam
 
     def decorator(base_class):
         test_class_module = sys.modules[base_class.__module__].__dict__
-        for idx, input_dict in enumerate(input_dicts):
-            test_class_dict = dict(base_class.__dict__)
-            test_class_dict.update(input_dict)
+        if "_parameterized_classes" in base_class.__dict__:
+            target_classes = base_class.__dict__["_parameterized_classes"]
+        else:
+            target_classes = [base_class]
+        generated_classes = []
 
-            name = class_name_func(base_class, idx, input_dict)
+        for target_class in target_classes:
+            if target_class is not base_class:
+                if test_class_module.get(target_class.__name__) is target_class:
+                    test_class_module.pop(target_class.__name__, None)
 
-            test_class_module[name] = type(name, (base_class, ), test_class_dict)
+            for idx, input_dict in enumerate(input_dicts):
+                test_class_dict = dict(target_class.__dict__)
+                test_class_dict.pop("_parameterized_classes", None)
+                test_class_dict.update(input_dict)
 
-        # We need to leave the base class in place (see issue #73), but if we
-        # leave the test_ methods in place, the test runner will try to pick
-        # them up and run them... which doesn't make sense, since no parameters
-        # will have been applied.
-        # Address this by iterating over the base class and remove all test
-        # methods.
-        for method_name in list(base_class.__dict__):
-            if method_name.startswith("test"):
-                delattr(base_class, method_name)
+                name = class_name_func(target_class, idx, input_dict)
+                new_class = type(name, (target_class, ), test_class_dict)
+                test_class_module[name] = new_class
+                generated_classes.append(new_class)
+
+            # We need to leave the base class in place (see issue #73), but if we
+            # leave the test_ methods in place, the test runner will try to pick
+            # them up and run them... which doesn't make sense, since no parameters
+            # will have been applied.
+            # Address this by iterating over the class and removing all test
+            # methods.
+            for method_name in list(target_class.__dict__):
+                if method_name.startswith("test"):
+                    delattr(target_class, method_name)
+
+        base_class._parameterized_classes = generated_classes
         return base_class
 
     return decorator
